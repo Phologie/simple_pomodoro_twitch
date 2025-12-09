@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pomodoro Timer - OBS Widget</title>
+
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Inter', 'Roboto', sans-serif;
+            background: transparent;
+            color: white;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .timer-container { text-align: center; padding: 40px; position: relative; }
+
+        .pomo-counter { font-size: 24px; font-weight: 500; margin-bottom: 12px; color: #1F2937; }
+        .timer-wrapper { position: relative; display: inline-block; }
+
+        .circle-bg {
+            position: absolute; top: 50%; left: 50%;
+            width: 260px; height: 260px;
+            background: white; border-radius: 50%;
+            transform: translate(-50%, -50%);
+            z-index: -2;
+            box-shadow: 0 0 20px rgba(0,0,0,0.15);
+        }
+
+        .progress-ring {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 300px; height: 300px;
+            z-index: -1;
+        }
+
+        .progress-ring circle {
+            fill: transparent;
+            stroke-width: 8;
+            stroke-linecap: round;
+            transform: rotate(-90deg);
+            transform-origin: 50% 50%;
+        }
+
+        .progress { stroke: #DC2626; transition: stroke-dashoffset 0.3s ease; }
+        .timer { font-size: 80px; font-weight: 700; color: #1E293B; }
+        .session-type { font-size: 28px; margin-top: 10px; color: #4B5563; text-transform: uppercase; }
+
+        .controls { display: none; }
+
+        .tools-button {
+            position: fixed; bottom: 25px; right: 25px;
+            background: white; color: #111;
+            width: 55px; height: 55px; border-radius: 50%;
+            display: flex; justify-content: center; align-items: center;
+            font-size: 26px; cursor: pointer; box-shadow: 0 4px 15px rgba(0,0,0,0.25);
+            transition: 0.2s; z-index: 999;
+        }
+        .tools-button:hover { transform: scale(1.1); }
+
+        .tools-panel {
+            position: fixed; bottom: 95px; right: 25px;
+            width: 220px; background: rgba(255,255,255,0.95);
+            border-radius: 15px; padding: 15px; box-shadow: 0 6px 20px rgba(0,0,0,0.25);
+            display: none; flex-direction: column; gap: 10px; z-index: 998;
+        }
+
+        .tool-btn { padding: 10px; border: none; border-radius: 8px; background: #1f2937; color: white; cursor: pointer; font-size: 14px; }
+        .tool-btn:hover { background: #374151; }
+        .tool-group label { display: block; margin-top: 5px; color: #111; font-size: 13px; }
+        .tool-group input { width: 100%; padding: 6px; border-radius: 6px; border: 1px solid #aaa; }
+
+        .notification {
+            position: fixed; top: 20px; right: 20px;
+            background: rgba(0,0,0,0.85); padding: 15px 20px; border-radius: 10px;
+            font-size: 16px; opacity: 0; transition: 0.3s;
+        }
+        .notification.show { opacity: 1; }
+    </style>
+</head>
+<body>
+
+    <div class="timer-container">
+        <div class="pomo-counter" id="pomoCounter">POMO 0</div>
+
+        <div class="timer-wrapper">
+            <div class="circle-bg"></div>
+            <svg class="progress-ring">
+                <circle class="progress" cx="150" cy="150" r="140" id="progressCircle"></circle>
+            </svg>
+            <div class="timer" id="timer">25:00</div>
+        </div>
+
+        <div class="session-type" id="sessionType">FOCUS</div>
+    </div>
+
+    <div class="notification" id="notification"></div>
+
+    <div class="tools-button" id="toolsBtn">⚙️</div>
+
+    <div class="tools-panel" id="toolsPanel">
+        <button class="tool-btn" id="pauseTool">Pause / Reprendre</button>
+        <button class="tool-btn" id="skipTool">Passer à l'étape suivante</button>
+        <button class="tool-btn" id="resetBtn">RESET</button>
+
+        <div class="tool-group">
+            <label>Focus (min)</label>
+            <input type="number" id="focusInput" min="1" max="120" value="25">
+
+            <label>Break (min)</label>
+            <input type="number" id="breakInput" min="1" max="60" value="5">
+
+            <button class="tool-btn" id="applyTimes">Appliquer</button>
+        </div>
+    </div>
+
+    <audio id="focusSound" src="focus.mp3" preload="auto"></audio>
+    <audio id="breakSound" src="break.mp3" preload="auto"></audio>
+
+    <script>
+        class PomodoroTimer {
+            constructor() {
+                this.focusTime = 25*60;
+                this.breakTime = 5*60;
+                this.currentTime = this.focusTime;
+                this.totalTime = this.focusTime;
+                this.isFocusSession = true;
+                this.isRunning = false;
+                this.pomoCount = 0;
+                this.interval = null;
+
+                this.focusSound = document.getElementById("focusSound");
+                this.breakSound = document.getElementById("breakSound");
+
+                this.initElements();
+                this.initEvents();
+                this.start();
+            }
+
+            initElements() {
+                this.timerElement = document.getElementById("timer");
+                this.sessionType = document.getElementById("sessionType");
+                this.pomoCounter = document.getElementById("pomoCounter");
+                this.progressCircle = document.getElementById("progressCircle");
+                this.notification = document.getElementById("notification");
+            }
+
+            initEvents() {
+                document.getElementById("pauseTool").onclick = () => this.toggleTimer();
+                document.getElementById("skipTool").onclick = () => this.sessionComplete();
+                document.getElementById("resetBtn").onclick = () => this.reset();
+
+                document.getElementById("applyTimes").onclick = () => {
+                    const f = parseInt(document.getElementById("focusInput").value);
+                    const b = parseInt(document.getElementById("breakInput").value);
+                    this.focusTime = f*60;
+                    this.breakTime = b*60;
+                    this.currentTime = this.isFocusSession ? this.focusTime : this.breakTime;
+                    this.totalTime = this.currentTime;
+                    this.updateDisplay();
+                    this.showNotification("Durées mises à jour !");
+                };
+
+                const toolsBtn = document.getElementById("toolsBtn");
+                const toolsPanel = document.getElementById("toolsPanel");
+                toolsBtn.onclick = () => {
+                    toolsPanel.style.display = toolsPanel.style.display === "flex" ? "none" : "flex";
+                };
+            }
+
+            start() {
+                if (this.isRunning) return;
+                this.isRunning = true;
+                this.playSound();
+                this.interval = setInterval(() => {
+                    this.currentTime--;
+                    this.updateDisplay();
+                    if (this.currentTime <= 0) this.sessionComplete();
+                }, 1000);
+            }
+
+            pause() {
+                this.isRunning = false;
+                clearInterval(this.interval);
+            }
+
+            toggleTimer() {
+                this.isRunning ? this.pause() : this.start();
+            }
+
+            sessionComplete() {
+                clearInterval(this.interval);
+                this.isRunning = false;   /* 🔥 Correction essentielle */
+
+                this.isFocusSession = !this.isFocusSession;
+                this.currentTime = this.isFocusSession ? this.focusTime : this.breakTime;
+                this.totalTime = this.currentTime;
+                this.sessionType.textContent = this.isFocusSession ? "FOCUS" : "BREAK";
+
+                if (this.isFocusSession) this.focusSound.play();
+                else this.breakSound.play();
+
+                if (!this.isFocusSession) this.pomoCount++;
+                this.updateDisplay();
+                this.start();
+            }
+
+            reset() {
+                this.pause();
+                this.isFocusSession = true;
+                this.currentTime = this.focusTime;
+                this.totalTime = this.focusTime;
+                this.pomoCount = 0;
+                this.sessionType.textContent = "FOCUS";
+                this.updateDisplay();
+                this.start();
+            }
+
+            updateDisplay() {
+                const min = Math.floor(this.currentTime/60).toString().padStart(2,"0");
+                const sec = (this.currentTime%60).toString().padStart(2,"0");
+                this.timerElement.textContent = `${min}:${sec}`;
+                this.pomoCounter.textContent = `POMO ${this.pomoCount}`;
+
+                const progress = (this.totalTime - this.currentTime)/this.totalTime;
+                const circ = 2 * Math.PI * 140;
+                this.progressCircle.style.strokeDasharray = circ;
+                this.progressCircle.style.strokeDashoffset = circ - progress*circ;
+            }
+
+            playSound() {
+                if (this.isFocusSession) this.focusSound.play();
+                else this.breakSound.play();
+            }
+
+            showNotification(msg) {
+                this.notification.textContent = msg;
+                this.notification.classList.add("show");
+                setTimeout(()=>{this.notification.classList.remove("show");},3000);
+            }
+        }
+
+        new PomodoroTimer();
+    </script>
+
+</body>
+</html>
